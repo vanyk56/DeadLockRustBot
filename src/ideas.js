@@ -56,36 +56,46 @@ export function createIdeas(client, brand, color) {
 
     const botPermissions = channel.permissionsFor(client.user);
     if (!botPermissions?.has([
-      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.CreatePublicThreads,
+      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.SendMessages,
+      PermissionFlagsBits.CreatePublicThreads,
       PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.PinMessages,
     ])) {
       return interaction.editReply({
-        content: 'Проверь права бота на просмотр канала и истории, создание публичных веток, отправку сообщений в ветках, вставку ссылок и закрепление.',
+        content: 'Проверь права бота на просмотр канала и истории, отправку сообщений в канале и ветках, создание публичных веток, вставку ссылок и закрепление.',
       });
     }
 
-    const title = Array.from(text.replace(/\s+/gu, ' '));
-    const thread = await channel.threads.create({
-      name: `Идея · ${title.slice(0, 40).join('')}${title.length > 40 ? '…' : ''}`,
-      type: ChannelType.PublicThread,
-      autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
-    });
     const safeText = text.replace(/```/g, 'ʼʼʼ');
     const embed = new EmbedBuilder().setColor(color).setTitle('Идея')
       .setDescription(`\`\`\`\n${safeText}\n\`\`\``)
-      .addFields({name: 'Автор', value: `<@${interaction.user.id}>`}, {name: 'Статус', value: 'На рассмотрении'})
+      .addFields({name: 'Автор', value: `<@${interaction.user.id}>`})
       .setFooter({text: brand}).setTimestamp();
+    const starter = await channel.send({embeds: [embed], allowedMentions: {parse: []}});
+    const title = Array.from(text.replace(/\s+/gu, ' '));
+    let thread;
     let message;
     try {
+      thread = await starter.startThread({
+        name: `Идея · ${title.slice(0, 40).join('')}${title.length > 40 ? '…' : ''}`,
+        autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
+      });
+      const threadEmbed = EmbedBuilder.from(embed).addFields({name: 'Статус', value: 'На рассмотрении'});
       message = await thread.send({
-        embeds: [embed], components: [voteRow(0, 0), decisionRow()], allowedMentions: {parse: []},
+        embeds: [threadEmbed], components: [voteRow(0, 0), decisionRow()], allowedMentions: {parse: []},
       });
     } catch (error) {
-      await thread.delete('Не удалось опубликовать идею').catch(cleanupError => {
-        console.warn('Не удалось удалить пустую ветку идеи:', cleanupError.message);
-      });
+      try {
+        if (thread) await thread.delete('Не удалось опубликовать идею');
+        await starter.delete();
+      } catch (cleanupError) {
+        console.warn('Не удалось убрать незавершённую публикацию идеи:', cleanupError.message);
+      }
       throw error;
     }
+    const discussion = new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Открыть обсуждение').setURL(thread.url);
+    await starter.edit({components: [new ActionRowBuilder().addComponents(discussion)]}).catch(error => {
+      console.warn('Не удалось добавить кнопку обсуждения к идее:', error.message);
+    });
     try {
       await message.pin();
     } catch (error) {
