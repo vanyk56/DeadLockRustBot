@@ -5,15 +5,24 @@ const statsCategoryName = '📊 DS SERVER STATS 📊';
 const categoryNames = new Set(['DS SERVER STATS', 'DC SERVER STATS', 'DISCORD SERVER STATS']);
 const reason = 'Счётчики участников Discord';
 
+function boldSerif(name) {
+  return name.replace(/[A-Za-z0-9]/g, character => {
+    const code = character.codePointAt(0);
+    if (code >= 97) return String.fromCodePoint(0x1d41a + code - 97);
+    if (code >= 65) return String.fromCodePoint(0x1d400 + code - 65);
+    return String.fromCodePoint(0x1d7ce + code - 48);
+  });
+}
+
 function isStatsCategory(channel) {
   return channel.type === ChannelType.GuildCategory
-    && categoryNames.has(channel.name.toUpperCase().replace(/[^A-Z]+/g, ' ').trim());
+    && categoryNames.has(channel.name.normalize('NFKC').toUpperCase().replace(/[^A-Z]+/g, ' ').trim());
 }
 
 function findCounter(channels, category, label) {
   const pattern = new RegExp(`^[^a-z0-9]*${label}\\s*(?::|$)`, 'i');
   return channels.find(channel => channel.type === ChannelType.GuildVoice
-    && channel.parentId === category.id && pattern.test(channel.name));
+    && channel.parentId === category.id && pattern.test(channel.name.normalize('NFKC')));
 }
 
 function counterPermissions(category, guildId) {
@@ -41,7 +50,14 @@ export function createServerStats(client, configuredGuildId) {
       if (!guild.members.me?.permissions.has(PermissionFlagsBits.ManageChannels)) {
         throw new Error('Выдай боту право «Управлять каналами», чтобы создать категорию.');
       }
-      category = await guild.channels.create({name: statsCategoryName, type: ChannelType.GuildCategory, reason});
+      category = await guild.channels.create({name: boldSerif(statsCategoryName), type: ChannelType.GuildCategory, reason});
+    }
+
+    const categoryName = boldSerif(category.name.normalize('NFKC'));
+    if (category.name !== categoryName && category.permissionsFor(client.user)?.has(PermissionFlagsBits.ManageChannels)) {
+      await category.setName(categoryName, reason).catch(error => {
+        console.warn(`Не удалось оформить категорию счётчиков Discord (${category.id}): ${error.message}`);
+      });
     }
 
     const counters = [
@@ -51,8 +67,7 @@ export function createServerStats(client, configuredGuildId) {
     const results = await Promise.allSettled(counters.map(async ({label, count}) => {
       const current = findCounter(channels, category, label);
       if (current) {
-        if (!Number.isInteger(count)) return current;
-        const name = `${label}: ${count}`;
+        const name = boldSerif(Number.isInteger(count) ? `${label}: ${count}` : current.name.normalize('NFKC'));
         if (current.name === name) return current;
         if (!current.permissionsFor(client.user)?.has(PermissionFlagsBits.ManageChannels)) {
           throw new Error(`Выдай боту право «Управлять каналами» в канале ${label}.`);
@@ -64,7 +79,7 @@ export function createServerStats(client, configuredGuildId) {
         throw new Error(`Выдай боту право «Управлять каналами» в категории ${category.name}.`);
       }
       return guild.channels.create({
-        name: `${label}: ${Number.isInteger(count) ? count : '—'}`,
+        name: boldSerif(`${label}: ${Number.isInteger(count) ? count : '—'}`),
         type: ChannelType.GuildVoice,
         parent: category.id,
         permissionOverwrites: counterPermissions(category, guild.id),
