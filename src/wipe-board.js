@@ -43,7 +43,8 @@ export function nextWipe(now = Date.now()) {
 
 export function wipeProgress(now, wipeAt = nextWipe(now)) {
   // Hour-sized steps keep the graphic current without editing it every minute.
-  return Math.ceil((wipeAt - now) / hour) / (week / hour);
+  const previousWipe = wipeAt - week;
+  return Math.floor((now - previousWipe) / hour) / (week / hour);
 }
 
 export function renderWipeProgress(fraction) {
@@ -89,7 +90,7 @@ export function wipeBoardPayload(color, now, retainedBanner) {
   const card = new ContainerBuilder().setAccentColor(color)
     .addMediaGalleryComponents(media(bannerName, 'Зимний баннер DeadLockRust'))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(text))
-    .addMediaGalleryComponents(media(progressName, `До вайпа осталось ${Math.round(progress * 100)}% недели`));
+    .addMediaGalleryComponents(media(progressName, `С прошлого вайпа прошло ${Math.round(progress * 100)}% недели`));
   const files = [{attachment: renderWipeProgress(progress), name: progressName}];
   if (!retainedBanner) files.unshift({attachment: bannerPath, name: bannerName});
   return {
