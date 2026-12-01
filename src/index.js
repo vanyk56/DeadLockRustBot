@@ -5,6 +5,7 @@ import {GameDig} from 'gamedig';
 import {slashCommands} from './commands.js';
 import {createWipeBoard, nextWipe, wipeServer} from './wipe-board.js';
 import {createIdeas} from './ideas.js';
+import {createServerStats, statsInterval} from './server-stats.js';
 
 if(!process.env.DISCORD_TOKEN) throw new Error('Не задано DISCORD_TOKEN');
 const brand=process.env.BRAND_NAME||'DeadLockRust';
@@ -24,6 +25,7 @@ if(rustEnabled&&(apiBase||apiSecret)&&(!apiSecret||apiSecret.length<32)){
 const client=new Client({intents:[GatewayIntentBits.Guilds]});
 const wipeBoard=createWipeBoard(client,color);
 const ideas=createIdeas(client,brand,color);
+const serverStats=createServerStats(client,process.env.DISCORD_GUILD_ID);
 const localLinks=new Map();
 const pendingClaims=[];
 const startedAt=new Date();
@@ -195,6 +197,8 @@ client.once(Events.ClientReady,async c=>{
  const refreshWipes=()=>wipeBoard.refresh().catch(e=>console.warn('Не удалось обновить расписание вайпов:',e.message));
  void refreshWipes();
  setInterval(refreshWipes,60_000).unref();
+ void serverStats.refresh();
+ setInterval(serverStats.refresh,statsInterval).unref();
  const refresh=async()=>{
   const server=await queryServer();
   const presenceText=server.inDevelopment?serverInDevelopment:server.online?`Онлайн ${server.players}/${server.max}`:'Сервер недоступен';
@@ -224,6 +228,14 @@ client.on(Events.InteractionCreate,async i=>{try{
   }
   if(i.commandName==='setup-rules'){const m=await i.channel.send({components:[rulesPanel()],flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:['everyone']}});await m.pin().catch(()=>null);return i.reply({content:'Правила опубликованы, @everyone упомянут и сообщение закреплено.',ephemeral:true});}
   if(i.commandName==='setup-info'){const m=await i.channel.send({components:[infoPanel()],flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:['everyone']}});await m.pin().catch(()=>null);return i.reply({content:'Информация опубликована, @everyone упомянут и сообщение закреплено.',ephemeral:true});}
+  if(i.commandName==='setup-server-stats'){
+   if(!i.guild||!i.memberPermissions?.has(PermissionFlagsBits.ManageChannels)){
+    return i.reply({content:'Нужно право «Управлять каналами».',flags:MessageFlags.Ephemeral});
+   }
+   await i.deferReply({flags:MessageFlags.Ephemeral});
+   const [members,online]=await serverStats.setup(i.guild);
+   return i.editReply({content:`Счётчики настроены: <#${members.id}> и <#${online.id}>. Бот проверяет цифры раз в 5 минут.`});
+  }
   if(i.commandName==='setup-wipes'){
    if(!i.inGuild()||!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)){
     return i.reply({content:'Нужно право «Управлять сервером».',flags:MessageFlags.Ephemeral});

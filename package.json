@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/index.js",
     "deploy": "node src/deploy-commands.js",
-    "check": "node --check src/index.js && node --check src/deploy-commands.js && node --check src/commands.js && node --check src/wipe-board.js && node --check src/ideas.js"
+    "check": "node --check src/index.js && node --check src/deploy-commands.js && node --check src/commands.js && node --check src/wipe-board.js && node --check src/ideas.js && node --check src/server-stats.js"
   },
   "dependencies": {
     "@discordjs/rest": "^2.4.3",
