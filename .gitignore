@@ -1,0 +1,5 @@
+node_modules/
+.env
+npm-debug.log*
+.wipe-board.json
+.wipe-board.json.*.tmp

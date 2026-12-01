@@ -1,0 +1,9 @@
+node_modules
+npm-debug.log
+.env
+.git
+.gitignore
+plugin
+README.md
+.wipe-board.json
+.wipe-board.json.*.tmp
