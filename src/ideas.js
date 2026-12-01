@@ -12,8 +12,8 @@ const decisions = new Map([
 
 function voteRow(up, down) {
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('idea_up').setLabel(String(up)).setEmoji('👍').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('idea_down').setLabel(String(down)).setEmoji('👎').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('idea_up').setLabel(String(up)).setEmoji('✅').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('idea_down').setLabel(String(down)).setEmoji('❌').setStyle(ButtonStyle.Secondary),
   );
 }
 
