@@ -1,9 +1,10 @@
 import 'dotenv/config';
 import {createServer} from 'node:http';
-import {Client,GatewayIntentBits,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonStyle,Events,PermissionFlagsBits,ActivityType,ModalBuilder,TextInputBuilder,TextInputStyle,ContainerBuilder,TextDisplayBuilder,MessageFlags,StringSelectMenuBuilder,StringSelectMenuOptionBuilder} from 'discord.js';
+import {Client,GatewayIntentBits,EmbedBuilder,ActionRowBuilder,ButtonBuilder,ButtonStyle,ChannelType,Events,PermissionFlagsBits,ActivityType,ModalBuilder,TextInputBuilder,TextInputStyle,ContainerBuilder,TextDisplayBuilder,MessageFlags,StringSelectMenuBuilder,StringSelectMenuOptionBuilder} from 'discord.js';
 import {GameDig} from 'gamedig';
 import {slashCommands} from './commands.js';
 import {createWipeBoard, nextWipe, wipeServer} from './wipe-board.js';
+import {createIdeas} from './ideas.js';
 
 if(!process.env.DISCORD_TOKEN) throw new Error('Не задано DISCORD_TOKEN');
 const brand=process.env.BRAND_NAME||'DeadLockRust';
@@ -22,10 +23,11 @@ if(rustEnabled&&(apiBase||apiSecret)&&(!apiSecret||apiSecret.length<32)){
 }
 const client=new Client({intents:[GatewayIntentBits.Guilds]});
 const wipeBoard=createWipeBoard(client,color);
-const votes=new Map(), localLinks=new Map();
+const ideas=createIdeas(client,brand,color);
+const localLinks=new Map();
 const pendingClaims=[];
 const startedAt=new Date();
-let pushedServerState=null, ideaChannelId=process.env.IDEAS_CHANNEL_ID||'';
+let pushedServerState=null;
 
 // Railway выдаёт PORT автоматически и проверяет HTTP endpoint перед активацией deploy.
 const healthServer=createServer((req,res)=>{
@@ -96,7 +98,6 @@ function menuRows(){return[new ActionRowBuilder().addComponents(
  new ButtonBuilder().setCustomId('dlr_top').setLabel('Топ-5 игроков').setStyle(ButtonStyle.Secondary),
  new ButtonBuilder().setCustomId('dlr_stats').setLabel('Моя статистика').setStyle(ButtonStyle.Secondary))];}
 function statsPanel(){return new ContainerBuilder().setAccentColor(color).addTextDisplayComponents(new TextDisplayBuilder().setContent(`### Статистика ${brand}\n${rustEnabled?'Выберите действие ниже.':serverInDevelopment}`)).addActionRowComponents(menuRows()[0]);}
-function ideasPanel(){const row=new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('idea_open').setLabel('Предложить идею').setStyle(ButtonStyle.Secondary));return new ContainerBuilder().setAccentColor(color).addTextDisplayComponents(new TextDisplayBuilder().setContent('### Идеи и предложения\nПредложите изменение или новую возможность для сервера. После публикации участники смогут проголосовать.')).addActionRowComponents(row);}
 function wipeCal(offset){
  const now=Date.now();
  const msk=new Date(now+3*60*60*1000);
@@ -184,10 +185,6 @@ async function linkSteam(i,code){
  const result=await claimSteam(code,i.user.id);
  return i.editReply({content:`Steam-профиль ${result.name} успешно привязан.`});
 }
-function ideaModal(){return new ModalBuilder().setCustomId('idea_modal').setTitle('Предложить идею').addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('idea_text').setLabel('Описание идеи').setPlaceholder('Опишите предложение для сервера').setStyle(TextInputStyle.Paragraph).setMaxLength(1000).setRequired(true)));}
-function ideaRow(up,down){return new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('idea_up').setLabel(String(up)).setEmoji('✅').setStyle(ButtonStyle.Secondary),new ButtonBuilder().setCustomId('idea_down').setLabel(String(down)).setEmoji('❌').setStyle(ButtonStyle.Secondary));}
-function ideaEmbed(text,userId){const safe=String(text).replace(/```/g,'ʼʼʼ');return new EmbedBuilder().setColor(color).setTitle('Идея').setDescription(`\`\`\`\n${safe}\n\`\`\``).addFields({name:'Создано',value:`<@${userId}>`}).setFooter({text:`${brand} • Голосование`}).setTimestamp();}
-async function publishIdea(sourceChannel,text,userId){const channel=ideaChannelId?await client.channels.fetch(ideaChannelId):sourceChannel;if(!channel?.isTextBased())throw new Error('Канал идей недоступен. Администратор должен повторно выполнить /setup-ideas-channel.');const m=await channel.send({embeds:[ideaEmbed(text,userId)],components:[ideaRow(0,0)]});votes.set(m.id,new Map());return m;}
 
 client.once(Events.ClientReady,async c=>{
  console.log(`${brand}: бот запущен как ${c.user.tag}; сборка ${process.env.BOT_BUILD||'dev'}; команд в коде ${slashCommands.length}`);
@@ -209,8 +206,22 @@ client.once(Events.ClientReady,async c=>{
 client.on(Events.InteractionCreate,async i=>{try{
  if(i.isChatInputCommand()){
   if(i.commandName==='setup'){if(!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild))return i.reply({content:'Нужно право «Управлять сервером».',ephemeral:true});const m=await i.channel.send({components:[statsPanel()],flags:MessageFlags.IsComponentsV2});await m.pin().catch(()=>null);return i.reply({content:'Панель статистики опубликована и закреплена.',ephemeral:true});}
-  if(i.commandName==='setup-ideas'){const m=await i.channel.send({components:[ideasPanel()],flags:MessageFlags.IsComponentsV2});await m.pin().catch(()=>null);return i.reply({content:'Панель идей опубликована и закреплена в этом канале.',ephemeral:true});}
-  if(i.commandName==='setup-ideas-channel'){ideaChannelId=i.channelId;return i.reply({content:'Этот канал назначен для публикации идей.',ephemeral:true});}
+  if(i.commandName==='setup-ideas'){
+   if(!i.memberPermissions?.has(PermissionFlagsBits.ManageGuild)){
+    return i.reply({content:'Нужно право «Управлять сервером».',flags:MessageFlags.Ephemeral});
+   }
+   if(i.channel?.type!==ChannelType.GuildText){
+    return i.reply({content:'Запусти команду в обычном текстовом канале.',flags:MessageFlags.Ephemeral});
+   }
+   await i.deferReply({flags:MessageFlags.Ephemeral});
+   const panel=await i.channel.send({components:[ideas.panel()],flags:MessageFlags.IsComponentsV2});
+   try{await panel.pin();}
+   catch(e){
+    console.warn('Не удалось закрепить панель идей:',e.message);
+    return i.editReply({content:'Панель идей опубликована. Для закрепления проверь права бота.'});
+   }
+   return i.editReply({content:'Панель идей опубликована и закреплена.'});
+  }
   if(i.commandName==='setup-rules'){const m=await i.channel.send({components:[rulesPanel()],flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:['everyone']}});await m.pin().catch(()=>null);return i.reply({content:'Правила опубликованы, @everyone упомянут и сообщение закреплено.',ephemeral:true});}
   if(i.commandName==='setup-info'){const m=await i.channel.send({components:[infoPanel()],flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:['everyone']}});await m.pin().catch(()=>null);return i.reply({content:'Информация опубликована, @everyone упомянут и сообщение закреплено.',ephemeral:true});}
   if(i.commandName==='setup-wipes'){
@@ -232,22 +243,22 @@ client.on(Events.InteractionCreate,async i=>{try{
   if(i.commandName==='stats')return myStats(i,i.options.getUser('user')?.id||i.user.id);
   if(i.commandName==='top')return top(i,i.options.getString('category'));
   if(i.commandName==='link')return await linkSteam(i,i.options.getString('code'));
-  if(i.commandName==='idea'){await publishIdea(i.channel,i.options.getString('text'),i.user.id);return i.reply({content:'Идея опубликована в назначенном канале.',ephemeral:true});}
+  if(i.commandName==='idea')return await ideas.publish(i,i.options.getString('text',true));
  }
  if(i.isButton()){
   if(i.customId==='dlr_stats')return myStats(i);
   if(i.customId==='dlr_top')return top(i,'score',5);
-  if(i.customId==='idea_open')return i.showModal(ideaModal());
+  if(i.customId==='idea_open')return i.showModal(ideas.modal());
   if(i.customId==='wipe_open')return i.reply({components:[wipeCalendar(0)],flags:MessageFlags.IsComponentsV2|MessageFlags.Ephemeral});
   if(i.customId.startsWith('wipe_nav_'))return i.update({components:[wipeCalendar(parseInt(i.customId.slice(9))||0)]});
-  if(i.customId.startsWith('idea_')){const map=votes.get(i.message.id)||new Map(),choice=i.customId==='idea_up'?'up':'down';map.set(i.user.id,choice);votes.set(i.message.id,map);let up=0,down=0;for(const v of map.values())v==='up'?up++:down++;return i.update({components:[ideaRow(up,down)]});}
+  if(['idea_up','idea_down','idea_approve','idea_reject'].includes(i.customId))return await ideas.handleButton(i);
  }
  if(i.isStringSelectMenu()&&i.customId==='rules_select'){const text=RULES[i.values[0]];if(!text)return i.reply({content:'Раздел не найден.',ephemeral:true});return i.reply({components:[new ContainerBuilder().setAccentColor(color).addTextDisplayComponents(new TextDisplayBuilder().setContent(text))],flags:MessageFlags.IsComponentsV2|MessageFlags.Ephemeral});}
  if(i.isModalSubmit()){
   if(i.customId==='link_modal')return await linkSteam(i,i.fields.getTextInputValue('link_code'));
-  if(i.customId==='idea_modal'){await publishIdea(i.channel,i.fields.getTextInputValue('idea_text'),i.user.id);return i.reply({content:'Идея опубликована в назначенном канале.',ephemeral:true});}
+  if(i.customId==='idea_modal')return await ideas.publish(i,i.fields.getTextInputValue('idea_text'));
  }
-}catch(e){console.error(e);const p={content:`Ошибка: ${e.message}`,ephemeral:true};if(i.deferred&&!i.replied)await i.editReply({content:p.content}).catch(()=>null);else if(i.replied||i.deferred)await i.followUp(p).catch(()=>null);else await i.reply(p).catch(()=>null);}});
+}catch(e){console.error(e);const p={content:`Ошибка: ${e.message}`,flags:MessageFlags.Ephemeral,allowedMentions:{parse:[]}};if(i.replied||(i.isButton()&&i.deferred))await i.followUp(p).catch(()=>null);else if(i.deferred)await i.editReply({content:p.content,allowedMentions:p.allowedMentions}).catch(()=>null);else await i.reply(p).catch(()=>null);}});
 client.login(process.env.DISCORD_TOKEN);
 
 async function shutdown(signal){console.log(`${signal}: корректное завершение`);healthServer.close();client.destroy();process.exit(0);}
