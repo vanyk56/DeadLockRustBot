@@ -218,13 +218,9 @@ client.on(Events.InteractionCreate,async i=>{try{
     return i.reply({content:'Запусти команду в обычном текстовом канале.',flags:MessageFlags.Ephemeral});
    }
    await i.deferReply({flags:MessageFlags.Ephemeral});
-   const panel=await i.channel.send({components:[ideas.panel()],flags:MessageFlags.IsComponentsV2});
-   try{await panel.pin();}
-   catch(e){
-    console.warn('Не удалось закрепить панель идей:',e.message);
-    return i.editReply({content:'Панель идей опубликована. Для закрепления проверь права бота.'});
-   }
-   return i.editReply({content:'Панель идей опубликована и закреплена.'});
+   const {thread,pinned}=await ideas.setup(i.channel);
+   const pinStatus=pinned?'Панель закреплена.':'Для закрепления панели проверь права бота.';
+   return i.editReply({content:`Общая ветка <#${thread.id}> готова. ${pinStatus}`});
   }
   if(i.commandName==='setup-rules'){const m=await i.channel.send({components:[rulesPanel()],flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:['everyone']}});await m.pin().catch(()=>null);return i.reply({content:'Правила опубликованы, @everyone упомянут и сообщение закреплено.',ephemeral:true});}
   if(i.commandName==='setup-info'){const m=await i.channel.send({components:[infoPanel()],flags:MessageFlags.IsComponentsV2,allowedMentions:{parse:['everyone']}});await m.pin().catch(()=>null);return i.reply({content:'Информация опубликована, @everyone упомянут и сообщение закреплено.',ephemeral:true});}

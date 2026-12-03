@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, ContainerBuilder,
-  EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits,
+  EmbedBuilder, MessageFlags, ModalBuilder, PermissionFlagsBits, RESTJSONErrorCodes,
   TextDisplayBuilder, TextInputBuilder, TextInputStyle, ThreadAutoArchiveDuration,
 } from 'discord.js';
 
@@ -27,14 +27,98 @@ function decisionRow(disabled = false) {
 export function createIdeas(client, brand, color) {
   const votes = new Map();
   const messageUpdates = new Map();
+  const inboxUpdates = new Map();
 
-  function panel() {
+  function panel(thread) {
     const button = new ButtonBuilder().setCustomId('idea_open').setLabel('Предложить идею').setStyle(ButtonStyle.Secondary);
     const intro = new TextDisplayBuilder().setContent(
-      '### Идеи и предложения\nПредложи улучшение для сервера. Бот создаст ветку для обсуждения и голосования.',
+      '### Идеи и предложения\nПредложения и голосование собраны в одной ветке.',
     );
+    const buttons = new ActionRowBuilder().addComponents(button);
+    if (thread) {
+      buttons.addComponents(new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Все предложения').setURL(thread.url));
+    }
     return new ContainerBuilder().setAccentColor(color).addTextDisplayComponents(intro)
-      .addActionRowComponents(new ActionRowBuilder().addComponents(button));
+      .addActionRowComponents(buttons);
+  }
+
+  function isPanel(message) {
+    return message?.author?.id === client.user.id && message.components.some(container =>
+      container.components?.some(row => row.components?.some(button => button.customId === 'idea_open')),
+    );
+  }
+
+  async function findPanel(channel, sourceMessage) {
+    let before;
+    do {
+      const {items, hasMore} = await channel.messages.fetchPins({before});
+      const existing = items.find(item => isPanel(item.message));
+      if (existing) return existing.message;
+      before = hasMore ? items.at(-1)?.pinnedTimestamp : undefined;
+    } while (before);
+    if (sourceMessage?.channelId === channel.id && isPanel(sourceMessage)) return sourceMessage;
+    const recent = await channel.messages.fetch({limit: 50});
+    return recent.find(isPanel);
+  }
+
+  async function ensureInbox(channel, sourceMessage, setup) {
+    const permissions = channel.permissionsFor(client.user);
+    if (!permissions?.has([
+      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory,
+      PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.EmbedLinks,
+    ])) {
+      throw new Error('Проверь права бота на просмотр канала и истории, отправку сообщений в ветках и вставку ссылок.');
+    }
+    let starter = await findPanel(channel, sourceMessage);
+    if (!starter && !setup) throw new Error('Попроси администратора выполнить /setup-ideas в канале идей.');
+
+    // Discord assigns a thread started from a message the same ID as that message.
+    let thread = starter && await client.channels.fetch(starter.id, {force: true}).catch(error => {
+      if (error.code === RESTJSONErrorCodes.UnknownChannel) return null;
+      throw error;
+    });
+    if (!thread) {
+      if (!permissions.has(PermissionFlagsBits.CreatePublicThreads)) {
+        throw new Error('Выдай боту право создавать публичные ветки в канале идей.');
+      }
+      if (!starter) {
+        starter = await channel.send({components: [panel()], flags: MessageFlags.IsComponentsV2});
+      }
+      thread = await starter.startThread({
+        name: 'Предложения', autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
+      }).catch(error => {
+        if (error.code === RESTJSONErrorCodes.ThreadAlreadyCreatedForMessage) {
+          return client.channels.fetch(starter.id, {force: true});
+        }
+        throw error;
+      });
+    }
+
+    const hasLink = starter.components.some(container =>
+      container.components?.some(row => row.components?.some(button => button.url === thread.url)),
+    );
+    if (!hasLink) await starter.edit({components: [panel(thread)]});
+
+    let pinned = starter.pinned;
+    if (setup && !pinned && permissions.has(PermissionFlagsBits.PinMessages)) {
+      try {
+        await starter.pin();
+        pinned = true;
+      } catch (error) {
+        console.warn('Не удалось закрепить панель идей:', error.message);
+      }
+    }
+    return {thread, pinned};
+  }
+
+  function inbox(channel, sourceMessage, setup = false) {
+    const previous = inboxUpdates.get(channel.id);
+    if (previous && !setup) return previous;
+    const task = (previous || Promise.resolve()).catch(() => {}).then(() => ensureInbox(channel, sourceMessage, setup));
+    inboxUpdates.set(channel.id, task);
+    return task.finally(() => {
+      if (inboxUpdates.get(channel.id) === task) inboxUpdates.delete(channel.id);
+    });
   }
 
   function modal() {
@@ -54,55 +138,16 @@ export function createIdeas(client, brand, color) {
       return interaction.editReply({content: 'Предложи идею в обычном текстовом канале сервера.'});
     }
 
-    const botPermissions = channel.permissionsFor(client.user);
-    if (!botPermissions?.has([
-      PermissionFlagsBits.ViewChannel, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.SendMessages,
-      PermissionFlagsBits.CreatePublicThreads,
-      PermissionFlagsBits.SendMessagesInThreads, PermissionFlagsBits.EmbedLinks, PermissionFlagsBits.PinMessages,
-    ])) {
-      return interaction.editReply({
-        content: 'Проверь права бота на просмотр канала и истории, отправку сообщений в канале и ветках, создание публичных веток, вставку ссылок и закрепление.',
-      });
-    }
-
+    const {thread} = await inbox(channel, interaction.message);
     const safeText = text.replace(/```/g, 'ʼʼʼ');
     const embed = new EmbedBuilder().setColor(color).setTitle('Идея')
       .setDescription(`\`\`\`\n${safeText}\n\`\`\``)
-      .addFields({name: 'Автор', value: `<@${interaction.user.id}>`})
+      .addFields({name: 'Автор', value: `<@${interaction.user.id}>`}, {name: 'Статус', value: 'На рассмотрении'})
       .setFooter({text: brand}).setTimestamp();
-    const starter = await channel.send({embeds: [embed], allowedMentions: {parse: []}});
-    const title = Array.from(text.replace(/\s+/gu, ' '));
-    let thread;
-    let message;
-    try {
-      thread = await starter.startThread({
-        name: `Идея · ${title.slice(0, 40).join('')}${title.length > 40 ? '…' : ''}`,
-        autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
-      });
-      const threadEmbed = EmbedBuilder.from(embed).addFields({name: 'Статус', value: 'На рассмотрении'});
-      message = await thread.send({
-        embeds: [threadEmbed], components: [voteRow(0, 0), decisionRow()], allowedMentions: {parse: []},
-      });
-    } catch (error) {
-      try {
-        if (thread) await thread.delete('Не удалось опубликовать идею');
-        await starter.delete();
-      } catch (cleanupError) {
-        console.warn('Не удалось убрать незавершённую публикацию идеи:', cleanupError.message);
-      }
-      throw error;
-    }
-    const discussion = new ButtonBuilder().setStyle(ButtonStyle.Link).setLabel('Открыть обсуждение').setURL(thread.url);
-    await starter.edit({components: [new ActionRowBuilder().addComponents(discussion)]}).catch(error => {
-      console.warn('Не удалось добавить кнопку обсуждения к идее:', error.message);
+    const message = await thread.send({
+      embeds: [embed], components: [voteRow(0, 0), decisionRow()], allowedMentions: {parse: []},
     });
-    try {
-      await message.pin();
-    } catch (error) {
-      console.warn('Не удалось закрепить идею:', error.message);
-      return interaction.editReply({content: `Ветка <#${thread.id}> создана. Проверь право бота закреплять сообщения.`});
-    }
-    return interaction.editReply({content: `Идея закреплена в ветке <#${thread.id}>. Там можно её обсудить.`});
+    return interaction.editReply({content: `[Предложение опубликовано](${message.url}) в ветке «Предложения».`});
   }
 
   async function handleButton(interaction) {
@@ -150,5 +195,5 @@ export function createIdeas(client, brand, color) {
     }
   }
 
-  return {panel, modal, publish, handleButton};
+  return {setup: channel => inbox(channel, undefined, true), modal, publish, handleButton};
 }
