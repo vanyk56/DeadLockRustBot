@@ -14,7 +14,7 @@ const week = 7 * day;
 const moscowOffset = 3 * hour;
 const bannerName = 'friday-x2-banner.webp';
 const bannerPath = fileURLToPath(new URL(`./assets/${bannerName}`, import.meta.url));
-const progressName = 'friday-x2-progress.png';
+const minute = 60_000;
 const progressTrack = PNG.sync.read(readFileSync(new URL('./assets/wipe-track.png', import.meta.url)));
 const gradientStops = [
   [0, [238, 231, 243]],     // #EEE7F3
@@ -42,9 +42,15 @@ export function nextWipe(now = Date.now()) {
 }
 
 export function wipeProgress(now, wipeAt = nextWipe(now)) {
-  // Hour-sized steps keep the graphic current without editing it every minute.
-  const previousWipe = wipeAt - week;
-  return Math.floor((now - previousWipe) / hour) / (week / hour);
+  return 1 - (wipeAt - now) / week;
+}
+
+function countdown(ms) {
+  const minutes = Math.ceil(ms / minute);
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes / 60) % 24;
+  return [days && `${days} дн.`, hours && `${hours} ч.`, minutes % 60 && `${minutes % 60} мин.`]
+    .filter(Boolean).join(' ');
 }
 
 export function renderWipeProgress(fraction) {
@@ -82,15 +88,16 @@ function media(filename, description) {
 export function wipeBoardPayload(color, now, retainedBanner) {
   const wipeAt = nextWipe(now);
   const progress = wipeProgress(now, wipeAt);
-  const timestamp = Math.floor(wipeAt / 1000);
+  const progressName = `friday-x2-progress-${Math.floor(now / minute)}.png`;
   const text = [
     `### ${wipeServer.name}`,
-    `**Ближайший вайп** · ${moscowDate.format(wipeAt)} в **${wipeServer.time} МСК** · <t:${timestamp}:R>`,
+    `**Ближайший вайп** · ${moscowDate.format(wipeAt)} в **${wipeServer.time} МСК**`,
+    `**До вайпа** · ${countdown(wipeAt - now)}`,
   ].join('\n');
   const card = new ContainerBuilder().setAccentColor(color)
     .addMediaGalleryComponents(media(bannerName, 'Зимний баннер DeadLockRust'))
     .addTextDisplayComponents(new TextDisplayBuilder().setContent(text))
-    .addMediaGalleryComponents(media(progressName, `С прошлого вайпа прошло ${Math.round(progress * 100)}% недели`));
+    .addMediaGalleryComponents(media(progressName, `С прошлого вайпа прошло ${Math.floor(progress * 100)}% недели`));
   const files = [{attachment: renderWipeProgress(progress), name: progressName}];
   if (!retainedBanner) files.unshift({attachment: bannerPath, name: bannerName});
   return {
@@ -136,6 +143,18 @@ export function createWipeBoard(client, color) {
     return recent.find(isBoard) || null;
   }
 
+  async function discoverBoard() {
+    // Railway can lose local state on redeploy. Only recover our own existing card.
+    const guildId = process.env.DISCORD_GUILD_ID?.trim();
+    const guild = guildId ? client.guilds.cache.get(guildId)
+      : client.guilds.cache.size === 1 ? client.guilds.cache.first() : null;
+    if (!guild) return null;
+    const channels = guild.channels.cache.filter(channel =>
+      channel.isSendable() && channel.messages && /wipe|вайп/i.test(channel.name));
+    if (channels.size !== 1) return null;
+    return findBoard(channels.first());
+  }
+
   async function restore() {
     if (restored) return;
     let saved;
@@ -157,7 +176,10 @@ export function createWipeBoard(client, color) {
         }
       }
       if (!message) message = await findBoard(channel);
+    } else {
+      message = await discoverBoard();
     }
+    if (message && message.id !== saved?.messageId) await saveMessage();
     restored = true;
   }
 
@@ -174,8 +196,7 @@ export function createWipeBoard(client, color) {
 
   async function update(now, force = false) {
     if (!message) return;
-    const wipeAt = nextWipe(now);
-    const key = `${wipeAt}:${wipeProgress(now, wipeAt)}`;
+    const key = Math.floor(now / minute);
     if (!force && key === lastRendered) return;
     try {
       message = await message.edit(wipeBoardPayload(color, now, force ? undefined : bannerOf(message)));
@@ -202,8 +223,7 @@ export function createWipeBoard(client, color) {
       await update(now, true);
       if (!message) {
         message = await channel.send(wipeBoardPayload(color, now));
-        const wipeAt = nextWipe(now);
-        lastRendered = `${wipeAt}:${wipeProgress(now, wipeAt)}`;
+        lastRendered = Math.floor(now / minute);
       }
       await saveMessage();
       let pinned = message.pinned;
